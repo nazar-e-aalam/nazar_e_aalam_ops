@@ -69,7 +69,11 @@ else
   ok "$DEST$([ $SAME -eq 1 ] && echo '  (same as the source: nothing to copy)')"
 fi
 OWNER="$(stat -c %U "$DEST")"; GROUP="$(stat -c %G "$DEST")"
-RUN_AS=""; [ "$(id -un)" = "$OWNER" ] || RUN_AS="$SUDO -u $OWNER"
+# run commands as the folder's owner (root: runuser, normal user: sudo -u)
+RUN_AS=""
+if [ "$(id -un)" != "$OWNER" ]; then
+  if [ "$(id -u)" -eq 0 ]; then RUN_AS="runuser -u $OWNER --"; else RUN_AS="sudo -u $OWNER"; fi
+fi
 
 # ---- 3. what changed (like git status) ----------------------------------------------------------------------------------
 CHANGED=0; REQ_CHANGED=0
@@ -131,10 +135,14 @@ say "Dependencies"
 if [ ! -x "$DEST/.venv/bin/python" ]; then
   $RUN_AS python3 -m venv "$DEST/.venv" || die "Cannot create the virtualenv (sudo apt install python3-venv)"; ok "created .venv"; REQ_CHANGED=1
 fi
+REQ_SHA="$(sha256sum "$DEST/requirements.txt" | cut -d' ' -f1)"
+[ "$(cat "$DEST/.venv/.nazar-req-sha" 2>/dev/null)" = "$REQ_SHA" ] || REQ_CHANGED=1      # also catches an earlier run that stopped before pip
 if [ "$REQ_CHANGED" -eq 1 ]; then
-  $RUN_AS "$DEST/.venv/bin/pip" install -q --upgrade pip >/dev/null 2>&1
-  $RUN_AS "$DEST/.venv/bin/pip" install -q -r "$DEST/requirements.txt" && ok "requirements installed" || die "pip install failed"
-else ok "requirements.txt unchanged: skipped"; fi
+  $RUN_AS "$DEST/.venv/bin/pip" install -q --no-cache-dir --upgrade pip >/dev/null 2>&1
+  $RUN_AS "$DEST/.venv/bin/pip" install -q --no-cache-dir -r "$DEST/requirements.txt" || die "pip install failed (check the server's internet access)"
+  echo "$REQ_SHA" | $SUDO tee "$DEST/.venv/.nazar-req-sha" >/dev/null; $SUDO chown "$OWNER:$GROUP" "$DEST/.venv/.nazar-req-sha" 2>/dev/null
+  ok "requirements installed"
+else ok "requirements unchanged since the last install: skipped"; fi
 $RUN_AS "$DEST/.venv/bin/python" -m compileall -q "$DEST/app" >/dev/null && ok "code compiles" || die "Python syntax error: not restarting (restore from ~/nazar-ops-backups)"
 
 # ---- 7. restart ----------------------------------------------------------------------------------------------------------------
