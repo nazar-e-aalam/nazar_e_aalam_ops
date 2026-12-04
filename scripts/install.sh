@@ -293,7 +293,9 @@ say "Database"
 setup_database "$ENVF" || die "database setup failed (see above)"
 chmod 600 "$ENVF"; chown "$RUN_USER": "$ENVF"
 mkdir -p "$DEPLOY_ROOT/releases" "$DEPLOY_ROOT/shared/venvs"
-chown "$RUN_USER": "$DEPLOY_ROOT" "$DEPLOY_ROOT/releases" "$DEPLOY_ROOT/shared" "$DEPLOY_ROOT/shared/venvs"
+# -R: a deploy folder left over from an earlier root-owned install would otherwise fail on the first deployment
+chown -R "$RUN_USER": "$DEPLOY_ROOT"
+mkdir -p "$INSTALL_DIR/data" && chown -R "$RUN_USER": "$INSTALL_DIR/data" && chmod 700 "$INSTALL_DIR/data"
 
 runuser -u "$RUN_USER" -- test -w "$DEPLOY_ROOT/releases" || die "deployment directory not writable"
 runuser -u "$RUN_USER" -- test -w "$DEPLOY_ROOT/shared/venvs" || die "virtualenv directory not writable"

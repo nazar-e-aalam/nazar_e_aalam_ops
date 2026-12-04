@@ -172,6 +172,7 @@ class Deployment(Base):
     release_name: Mapped[str | None] = mapped_column(String(128))
     prev_release: Mapped[str | None] = mapped_column(String(128))
     env_version: Mapped[int | None] = mapped_column(Integer)
+    files_json: Mapped[str | None] = mapped_column(LongText)    # secret files written by this deployment (path, mode, size, sha; never content)
     rolled_back: Mapped[int] = mapped_column(Integer, nullable=False, server_default=_zero())
     error: Mapped[str | None] = mapped_column(Text)
     stages: Mapped[str | None] = mapped_column(LongText)
@@ -192,6 +193,26 @@ class EnvVersion(Base):
     created_by: Mapped[str | None] = mapped_column(String(254))
     created_at: Mapped[float] = mapped_column(Ts, nullable=False)
     key_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=_zero())
+
+
+class SecretFile(Base):
+    """A sensitive file (service-account JSON, certificate, key ...) that is written into every deployment.
+    The content is encrypted at rest (see core/secretfiles.py); only metadata is ever listed."""
+    __tablename__ = "secret_files"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    label: Mapped[str] = mapped_column(String(120), nullable=False, server_default=_empty())
+    path: Mapped[str] = mapped_column(String(300), nullable=False, unique=True)     # relative to the release folder
+    mode: Mapped[str] = mapped_column(String(4), nullable=False, server_default=text("'600'"))
+    content: Mapped[str] = mapped_column(LongText, nullable=False)                   # encrypted token
+    sha: Mapped[str] = mapped_column(String(64), nullable=False, server_default=_empty())   # sha256 of the plain bytes
+    size: Mapped[int] = mapped_column(Integer, nullable=False, server_default=_zero())
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    note: Mapped[str | None] = mapped_column(String(200))
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    created_by: Mapped[str | None] = mapped_column(String(254))
+    created_at: Mapped[float] = mapped_column(Ts, nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(String(254))
+    updated_at: Mapped[float] = mapped_column(Ts, nullable=False, server_default=_zero())
 
 
 class TrackedRun(Base):

@@ -52,7 +52,7 @@
       hint ? h("div", { class: "hint" }, hint) : null,
     );
   }
-  function link(text, fn, _cls='') {
+  function link(text, fn, _cls = "") {
     return h(
       "a",
       {
@@ -188,7 +188,8 @@
     ]);
     api("GET", "/api/auth/options")
       .then(function (o) {
-        if (o.smtp) forgot.appendChild(link("Forgot password?", renderForgot, 'forget'));
+        if (o.smtp)
+          forgot.appendChild(link("Forgot password?", renderForgot, "forget"));
       })
       .catch(function () {});
   };

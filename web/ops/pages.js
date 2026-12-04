@@ -2029,8 +2029,12 @@
       server: tServer,
       webhook: tWebhook,
       email: tEmail,
-      notifications: function (b) { O.settingsTabs.notifications(b); },
-      database: function (b) { O.settingsTabs.database(b); },
+      notifications: function (b) {
+        O.settingsTabs.notifications(b);
+      },
+      database: function (b) {
+        O.settingsTabs.database(b);
+      },
       users: tUsers,
       account: tAccount,
       audit: tAudit,

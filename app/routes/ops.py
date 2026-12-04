@@ -1,4 +1,6 @@
 """The ops panel API (served on ops.<root domain>)."""
+import base64
+import json
 import hashlib
 import hmac
 import secrets
@@ -17,7 +19,7 @@ import threading
 
 from sqlalchemy import func, or_, select
 
-from ..core import config, envstore, mailer, security, totp
+from ..core import config, envstore, mailer, secretfiles, security, totp
 from ..db import db
 from ..db.models import (App, Asset, Audit, Deployment, LoginChallenge, RecoveryCode, Release, TrackedRun, User,
                          UserSession)
@@ -706,6 +708,119 @@ def env_download(request: Request, user: dict = Depends(admin_only)):
         raise HTTPException(404, "No .env yet")
     db.audit(user["email"], "env.download", f"v{cur['version']}", ip_of(request))
     return PlainTextResponse(cur["content"], headers={"Content-Disposition": 'attachment; filename=".env"', "Cache-Control": "no-store"})
+
+
+# ---- secret files (service accounts, certificates, keys ...) -------------------------------------
+class SecretFileBody(BaseModel):
+    path: str
+    content: str = ""               # text content, or base64 when content_b64 is true
+    content_b64: bool = False
+    label: str = ""
+    mode: str = "600"
+    note: str = ""
+    enabled: bool = True
+
+
+class SecretFilePatch(BaseModel):
+    path: str | None = None
+    content: str | None = None
+    content_b64: bool = False
+    label: str | None = None
+    mode: str | None = None
+    note: str | None = None
+    enabled: bool | None = None
+
+
+def _raw(content: str, b64: bool) -> bytes:
+    if not b64:
+        return content.replace("\r\n", "\n").encode("utf-8")
+    try:
+        return base64.b64decode(content, validate=False)
+    except Exception:
+        raise HTTPException(400, "The file data is not valid base64")
+
+
+@router.get("/api/files")
+def files_list(user: dict = Depends(current_user)):
+    cfg = deploy.get_cfg()
+    return {"files": secretfiles.list_files(), "env_target": cfg["env_target"], "max_mb": secretfiles.MAX_BYTES // (1024 * 1024),
+            "deploy_root": cfg["deploy_root"]}
+
+
+@router.post("/api/files")
+def files_add(body: SecretFileBody, request: Request, user: dict = Depends(admin_only)):
+    try:
+        meta = secretfiles.add(body.path, _raw(body.content, body.content_b64), user["email"], body.label, body.mode, body.note,
+                               body.enabled, deploy.get_cfg()["env_target"])
+    except secretfiles.SecretFileError as e:
+        raise HTTPException(400, str(e))
+    db.audit(user["email"], "file.added", f"{meta['path']} mode {meta['mode']} ({meta['size']} bytes)", ip_of(request))
+    return meta
+
+
+@router.post("/api/files/upload")
+async def files_upload(request: Request, file: UploadFile = File(...), path: str = Form(""), label: str = Form(""), mode: str = Form("600"),
+                       note: str = Form(""), user: dict = Depends(admin_only)):
+    raw = await file.read(secretfiles.MAX_BYTES + 1)
+    try:
+        meta = secretfiles.add(path.strip() or (file.filename or ""), raw, user["email"], label or (file.filename or ""), mode,
+                               note or f"uploaded {file.filename}", True, deploy.get_cfg()["env_target"])
+    except secretfiles.SecretFileError as e:
+        raise HTTPException(400, str(e))
+    db.audit(user["email"], "file.added", f"{meta['path']} mode {meta['mode']} ({meta['size']} bytes)", ip_of(request))
+    return meta
+
+
+@router.put("/api/files/{fid}")
+def files_update(fid: int, body: SecretFilePatch, request: Request, user: dict = Depends(admin_only)):
+    try:
+        raw = _raw(body.content, body.content_b64) if body.content is not None else None
+        before = secretfiles.get_meta(fid)
+        meta = secretfiles.update(fid, user["email"], body.path, raw, body.label, body.mode, body.note, body.enabled,
+                                  deploy.get_cfg()["env_target"])
+    except secretfiles.SecretFileError as e:
+        raise HTTPException(400, str(e))
+    what = [k for k, v in (("content", raw), ("path", body.path), ("mode", body.mode), ("enabled", body.enabled)) if v is not None]
+    db.audit(user["email"], "file.updated", f"{meta['path']} ({', '.join(what) or 'metadata'})" + (f" was {before['path']}" if before and before["path"] != meta["path"] else ""), ip_of(request))
+    return meta
+
+
+@router.delete("/api/files/{fid}")
+def files_delete(fid: int, request: Request, user: dict = Depends(admin_only)):
+    meta = secretfiles.get_meta(fid)
+    if not meta or not secretfiles.remove(fid):
+        raise HTTPException(404, "File not found")
+    db.audit(user["email"], "file.deleted", meta["path"], ip_of(request))
+    return {"deleted": True}
+
+
+@router.post("/api/files/{fid}/reveal")
+def files_reveal(fid: int, request: Request, user: dict = Depends(admin_only)):
+    try:
+        meta, raw = secretfiles.read(fid)
+    except secretfiles.SecretFileError as e:
+        raise HTTPException(500, str(e))
+    if not meta:
+        raise HTTPException(404, "File not found")
+    db.audit(user["email"], "file.reveal", meta["path"], ip_of(request))
+    try:
+        return Response(content=json.dumps({"text": raw.decode("utf-8"), "binary": False}), media_type="application/json", headers={"Cache-Control": "no-store"})
+    except UnicodeDecodeError:
+        return Response(content=json.dumps({"text": "", "binary": True, "size": len(raw)}), media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/files/{fid}/download")
+def files_download(fid: int, request: Request, user: dict = Depends(admin_only)):
+    try:
+        meta, raw = secretfiles.read(fid)
+    except secretfiles.SecretFileError as e:
+        raise HTTPException(500, str(e))
+    if not meta:
+        raise HTTPException(404, "File not found")
+    db.audit(user["email"], "file.download", meta["path"], ip_of(request))
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", meta["path"].rsplit("/", 1)[-1]) or "file"
+    return Response(content=raw, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
 # ---- release library -----------------------------------------------------------------------

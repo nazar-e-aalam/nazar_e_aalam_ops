@@ -435,6 +435,7 @@
     ["deploy", "Deployments", "rocket"],
     ["servers", "Servers", "server"],
     ["env", "Environment", "key"],
+    ["files", "Files", "file"],
     ["releases", "Releases", "box"],
     ["settings", "Settings", "gear"],
   ];

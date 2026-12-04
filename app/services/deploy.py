@@ -26,12 +26,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from ..core import config, envstore
+from ..core import config, envstore, secretfiles
 from ..db import db
 from ..db.models import Deployment
 from . import github as gh, notify, setup, targets as tgs
 
-STAGES = [("fetch", "Fetch commit"), ("env", "Write .env"), ("upload", "Upload to server"), ("venv", "Virtualenv"), ("install", "Install deps"),
+STAGES = [("fetch", "Fetch commit"), ("env", "Write .env"), ("files", "Secret files"), ("upload", "Upload to server"), ("venv", "Virtualenv"), ("install", "Install deps"),
           ("test", "Run tests"), ("prepare", "Pre-switch"), ("switch", "Switch release"),
           ("restart", "Restart"), ("health", "Health check"), ("cleanup", "Cleanup")]
 
@@ -388,7 +388,25 @@ class LocalExec:
         return Path(p).is_dir()
 
     def mkdirs(self, p):
-        Path(p).mkdir(parents=True, exist_ok=True)
+        """Create the folder. On the very first deployment the deploy root often belongs to root: try a passwordless
+        sudo to create it and hand it to the panel user, otherwise fail with the exact command to run."""
+        path = Path(p)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if not os.access(path, os.W_OK | os.X_OK):
+                raise PermissionError(13, "Permission denied")
+            return
+        except PermissionError:
+            pass
+        me = f"{os.getuid()}:{os.getgid()}"
+        top = Path(p)
+        root = top.parent if top.name == "releases" else top
+        rc, out = self.capture(f"sudo -n mkdir -p {shlex.quote(str(path))} && sudo -n chown -R {me} {shlex.quote(str(root))}", 30)
+        if rc == 0 and os.access(path, os.W_OK | os.X_OK):
+            return
+        raise Failure(f"The deploy folder {root} is not writable by the user running Nazar Ops ({os.environ.get('USER') or me}). "
+                      f"Run once on the server:  sudo mkdir -p {root} && sudo chown -R {me} {root}   "
+                      "(or run scripts/install.sh again, or use Servers > This server > Set up this server).")
 
     def upload(self, ctx, local, rel):
         return
@@ -697,6 +715,24 @@ def _write_env(ctx: Ctx, cfg: dict, d: dict, rel: Path, t: dict) -> None:
     ctx.stage("env", "success", f"v{cur['version']} · {n} keys")
 
 
+def _write_files(ctx: Ctx, cfg: dict, d: dict, rel: Path) -> None:
+    """Write the sensitive files stored in the panel into the release (next to the .env). Runs before anything is
+    uploaded or switched, so a problem here never touches the running version."""
+    ctx.stage("files", "running")
+    try:
+        res = secretfiles.materialize(rel, ctx.log.write, cfg["env_target"])
+    except secretfiles.SecretFileError as e:
+        ctx.stage("files", "failed", str(e)[:100])
+        raise Failure(f"Secret files: {e} Nothing was changed on the server.")
+    if not res["written"]:
+        ctx.log.write("No secret files configured (Files tab), nothing to write.")
+        ctx.stage("files", "skipped", "none configured")
+        return
+    ctx.log.write(f"Wrote {res['written']} secret file(s) into the release.")
+    db.update(Deployment, Deployment.id == d["id"], files_json=json.dumps(res["files"]))
+    ctx.stage("files", "success", f"{res['written']} file(s)")
+
+
 def _prepare_venv(ctx: Ctx, cfg: dict, tg, root: str, rel: str, lrel: Path) -> str:
     ctx.stage("venv", "running")
     q = shlex.quote
@@ -763,14 +799,16 @@ def run_tests(ctx: Ctx, cfg: dict, tg, rel: str, venv: str, what: str = "the run
 def _do_deploy(ctx: Ctx, d: dict, cfg: dict, tg, t: dict) -> None:
     root = cfg["deploy_root"]
     tg.mkdirs(f"{root}/releases")
+    tg.mkdirs(f"{root}/shared/venvs")
     name = f"{d['id']:05d}-{d['short_sha']}"
     rel = f"{root}/releases/{name}"
-    lrel = (config.DATA_DIR / "stage" / name) if tg.remote else Path(rel)
+    lrel = (config.STAGE_DIR / name) if tg.remote else Path(rel)
     prev = tg.active(root)
     db.update(Deployment, Deployment.id == d["id"], release_name=name, prev_release=prev)
     try:
         _fetch(ctx, cfg, d, lrel)
         _write_env(ctx, cfg, d, lrel, t)
+        _write_files(ctx, cfg, d, lrel)
         if tg.remote:
             ctx.stage("upload", "running", t["host"])
             tg.upload(ctx, lrel, rel)
@@ -816,7 +854,7 @@ def _do_rollback(ctx: Ctx, d: dict, cfg: dict, tg, t: dict) -> None:
         raise Failure(f"Release {target} no longer exists on {t['name']}")
     prev = tg.active(root)
     db.update(Deployment, Deployment.id == d["id"], prev_release=prev)
-    for k in ("fetch", "env", "upload", "venv", "install", "test", "prepare", "cleanup"):
+    for k in ("fetch", "env", "files", "upload", "venv", "install", "test", "prepare", "cleanup"):
         ctx.stage(k, "skipped")
     ctx.stage("switch", "running")
     tg.switch(root, f"{root}/releases/{target}")

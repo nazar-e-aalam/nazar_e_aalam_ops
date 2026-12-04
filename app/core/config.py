@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 def _load_env_file(path: Path) -> None:
@@ -53,8 +53,14 @@ OPS_URL = _get("OPS_URL", "http://localhost:8100/ops" if DEV and ROOT_DOMAIN == 
 DATA_DIR = Path(_get("OPS_DATA_DIR", str(BASE_DIR / "data"))).resolve()
 APPS_DIR = DATA_DIR / "apps"
 TMP_DIR = DATA_DIR / "tmp"
-for _d in (DATA_DIR, APPS_DIR, TMP_DIR):
-    _d.mkdir(parents=True, exist_ok=True)
+STAGE_DIR = DATA_DIR / "stage"
+SECRET_KEY_FILE = DATA_DIR / "secret.key"     # encrypts the sensitive files stored by the panel (mode 600)
+for _d in (DATA_DIR, APPS_DIR, TMP_DIR, STAGE_DIR):
+    try:
+        _d.mkdir(parents=True, exist_ok=True)
+    except PermissionError as _e:
+        raise SystemExit(f"Cannot create {_d} ({_e.strerror}). The user running Nazar Ops must own the data folder: "
+                         f"sudo mkdir -p {DATA_DIR} && sudo chown -R $(id -un): {DATA_DIR}  (or set OPS_DATA_DIR)")
 try:
     DATA_DIR.chmod(0o700)
 except OSError:
